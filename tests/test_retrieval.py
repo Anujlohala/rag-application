@@ -1,0 +1,80 @@
+"""Regression checks for retrieving more than one named biography."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, PointStruct, VectorParams
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'basic-rag'))
+from query import search_chunks
+from store_embedding import COLLECTION_NAME
+
+
+class RetrievalTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        root = Path(self.directory.name)
+        kb = root / 'src' / 'knowledge_base'
+        kb.mkdir(parents=True)
+        for source in ['aamir.txt', 'salman.txt', 'shahrukh.txt']:
+            (kb / source).touch()
+        self.root_patch = patch('query.PROJECT_ROOT', root)
+        self.root_patch.start()
+        self.addCleanup(self.root_patch.stop)
+        self.embedding_patch = patch('query.generate_embedding', return_value=[1.0, 0.0])
+        self.embedding_patch.start()
+        self.addCleanup(self.embedding_patch.stop)
+        self.client = QdrantClient(':memory:')
+        self.addCleanup(self.client.close)
+        self.client.create_collection(
+            COLLECTION_NAME, vectors_config=VectorParams(size=2, distance=Distance.COSINE)
+        )
+        # Aamir's anecdotes outrank both introductions for the global vector.
+        rows = [
+            ('aamir.txt', 1, [0.1, 1.0]),
+            ('aamir.txt', 2, [1.0, 0.0]),
+            ('aamir.txt', 3, [1.0, 0.1]),
+            ('aamir.txt', 4, [1.0, 0.2]),
+            ('salman.txt', 1, [0.2, 1.0]),
+            ('salman.txt', 2, [0.3, 1.0]),
+            ('shahrukh.txt', 1, [0.1, 1.0]),
+        ]
+        self.client.upsert(COLLECTION_NAME, points=[
+            PointStruct(id=i, vector=vector, payload={
+                'source': source, 'paragraph_number': paragraph,
+                'content': f'{source}, paragraph {paragraph}',
+            }) for i, (source, paragraph, vector) in enumerate(rows)
+        ])
+
+    def test_both_named_people_have_introductions(self):
+        results = search_chunks(self.client, 'do you know who salman and aamir are?')
+        intros = {p.payload['source'] for p in results if p.payload['paragraph_number'] == 1}
+        self.assertEqual(intros, {'salman.txt', 'aamir.txt'})
+        self.assertEqual(len(results), len({p.id for p in results}))
+
+    def test_single_person_keeps_relevant_detail(self):
+        results = search_chunks(self.client, 'Tell me about AAMIR')
+        self.assertTrue(all(p.payload['source'] == 'aamir.txt' for p in results))
+        self.assertIn(2, [p.payload['paragraph_number'] for p in results])
+        self.assertIn(1, [p.payload['paragraph_number'] for p in results])
+
+    def test_spaced_name_matches_biography(self):
+        results = search_chunks(self.client, 'Who is Shah Rukh Khan?')
+        self.assertEqual({p.payload['source'] for p in results}, {'shahrukh.txt'})
+
+    def test_unnamed_question_uses_global_top_three(self):
+        results = search_chunks(self.client, 'Which films won awards?')
+        self.assertEqual(len(results), 3)
+        self.assertEqual({p.payload['paragraph_number'] for p in results}, {2, 3, 4})
+
+    def test_partial_names_do_not_select_a_person(self):
+        results = search_chunks(self.client, 'Who is salmanella?')
+        self.assertEqual({p.payload['source'] for p in results}, {'aamir.txt'})
+
+
+if __name__ == '__main__':
+    unittest.main()

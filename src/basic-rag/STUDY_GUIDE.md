@@ -1,0 +1,75 @@
+# RAG Project Study Guide for Junior Developers
+
+This project answers questions about actor biographies. It finds relevant text in our documents, then asks a hosted language model to write an answer using that text. Start with this guide, then follow the code in the order shown below.
+
+## What RAG means
+
+**Retrieval-Augmented Generation (RAG)** combines document search with answer generation:
+
+- **Retrieval:** find document excerpts related to the question.
+- **Augmentation:** include those excerpts in the model's prompt.
+- **Generation:** ask the model to produce an answer with source references.
+
+Adding documents updates the searchable knowledge base; it does not train the language model. This project uses **FastEmbed locally** for search vectors, **Qdrant Cloud** to store and retrieve documents, and **Groq** to generate answers.
+
+## Pipeline 1 Preparing the knowledge base
+
+Run this pipeline when documents change.
+
+```text
+Biography files → Paragraph chunks → Embedding vectors
+                → JSON snapshot → Qdrant Cloud
+```
+
+1. **Read documents — `index.py`.** Read the `.txt` files in `src/knowledge_base/`. Each document keeps its source filename.
+2. **Create chunks — `chunking.py`.** Split documents at blank lines, discard empty paragraphs, and number the remaining paragraphs. Smaller passages let retrieval select specific information rather than sending an entire biography.
+3. **Generate embeddings — `embedding.py`.** Convert each chunk into a vector: a list of **384 numbers** representing features of its meaning. The model is `BAAI/bge-small-en-v1.5`. FastEmbed downloads it on first use, caches it, and runs it locally.
+4. **Save a snapshot — `index.py`.** Write the model name, paragraph text, source information, and vectors to `embeddings_output.json`.
+5. **Upload — `store_embedding.py`.** Store the snapshot in Qdrant's `actor_knowledge` collection. Each point contains a vector plus a **payload**, which holds the original text and source metadata. Stable IDs come from the filename and paragraph number. Payload indexes support filtering by source and paragraph number.
+
+Uploading updates existing points and removes points missing from the snapshot. Keep this collection dedicated to the project, and regenerate the snapshot before uploading changed documents.
+
+## Pipeline 2 Answering a question
+
+Run this pipeline for each question.
+
+```text
+Question → Question vector → Retrieve excerpts from Qdrant
+         → Prompt with excerpts → Groq → Answer and sources
+```
+
+1. **Read the question — `query.py`.** Load connection settings and API keys from the root `.env` file.
+2. **Embed the question — `embedding.py`.** Use the same embedding model as the documents so their vectors can be compared meaningfully.
+3. **Retrieve context — `query.py`.** Qdrant uses cosine similarity to rank vectors by their direction. If a question names a biography, retrieve its introduction and relevant paragraphs. For multiple named actors, include each actor. Otherwise, retrieve the global top three matches. Duplicate points are removed.
+4. **Build the prompt — `answer.py`.** Label excerpts `[1]`, `[2]`, and so on. Include the question and instructions to use only the supplied text, cite sources, and acknowledge missing information.
+5. **Generate and display — `answer.py` and `query.py`.** Send the prompt to Groq over HTTPS using `GROQ_API_KEY`. The default model is `openai/gpt-oss-20b`. Print its answer and the retrieved source paths, paragraph numbers, and similarity scores.
+
+**Example:** “Do you know who Salman and Aamir are?” Previously, global search returned only Aamir paragraphs. The current retrieval includes both actors' introductions, giving Groq evidence to describe both. Better answers depend on retrieving the right context.
+
+## Run and explore
+
+Follow the [project setup](../../README.md#setup), then run from the project root:
+
+```bash
+# Prepare and upload documents after editing them
+.venv/bin/python src/basic-rag/index.py
+.venv/bin/python src/basic-rag/store_embedding.py
+
+# Ask one question
+.venv/bin/python src/basic-rag/query.py
+
+# Run retrieval regression tests without cloud calls
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Read the code in this order: `chunking.py` → `embedding.py` → `index.py` → `store_embedding.py` → `query.py` → `answer.py`.
+
+## Important boundaries
+
+- **Similarity is not confidence.** A high retrieval score does not prove an answer is correct. Check the cited text.
+- **Context controls the answer.** Missing or irrelevant excerpts can produce incomplete answers. The model is instructed to avoid outside knowledge, but citations and facts still need checking.
+- **Chunk size matters.** Current chunks are paragraphs with no token limit; very long paragraphs can exceed model or API limits. Name matching uses filenames and does not resolve every alias or follow-up pronoun.
+- **Data leaves the computer.** Embeddings run locally; Qdrant stores text and vectors, and Groq receives the question and retrieved excerpts. Groq Zero Data Retention is an account setting. Keep `.env` keys private.
+- **This CLI has no conversation memory.** Each run handles one question independently.
+
+For practice, ask a birth-date question, a two-actor question, and a question the biographies cannot answer. Inspect the retrieved paragraphs before judging the generated response. See the [technical guide](README.md) for troubleshooting and remaining limitations.
