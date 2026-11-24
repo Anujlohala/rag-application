@@ -73,3 +73,9 @@ Read the code in this order: `chunking.py` → `embedding.py` → `index.py` →
 - **This CLI has no conversation memory.** Each run handles one question independently.
 
 For practice, ask a birth-date question, a two-actor question, and a question the biographies cannot answer. Inspect the retrieved paragraphs before judging the generated response. See the [technical guide](README.md) for troubleshooting and remaining limitations.
+
+## Where to find the API call and prompts
+
+Open [answer.py](answer.py). `request_completion()` makes the actual Groq HTTPS request through `urlopen()`. Both `generate_answer_with_metadata()` and `decompose_question()` call it.
+
+Each caller has its own message with `"role": "system"`: the first sets rules for grounded answers and citations; the second sets rules for splitting the request into questions. The question and excerpts go in the user message. [query.py](query.py) coordinates planning, retrieval, and answer generation.

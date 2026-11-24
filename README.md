@@ -12,14 +12,15 @@ Actor text files → paragraph chunks → local FastEmbed vectors
                  → embeddings_output.json → Qdrant Cloud
 
 Querying:
-Question → local FastEmbed vector → biography-aware retrieval from Qdrant
-         → question + paragraphs sent to Groq → answer with source references
+Question → identify named actors → plan separate questions when needed
+         → local embeddings → retrieve paragraphs for each actor from Qdrant
+         → Groq answers each part → combined answer with file and paragraph references
 ```
 
 - **Embedding model:** `BAAI/bge-small-en-v1.5`, producing 384-dimensional vectors.
 - **Vector database:** Qdrant Cloud, collection `actor_knowledge`, cosine similarity.
 - **Answer model:** Groq-hosted `openai/gpt-oss-20b` by default.
-- **Input:** three actor biographies under `src/knowledge_base/`. The saved snapshot contains 208 paragraph chunks, but the current files produce 134 chunks. The snapshot is out of sync with the current Aamir biography; regenerate and upload it to use the latest files.
+- **Input:** three actor biographies under `src/knowledge_base/`. The current files produce 134 paragraph chunks. Generated snapshots are excluded from Git; create a fresh snapshot before uploading. Review paragraph breaks in the Aamir biography, which currently produces only two chunks.
 - Ollama is no longer required for the main example.
 
 ## Setup
@@ -72,7 +73,7 @@ See [the Basic RAG guide](src/basic-rag/README.md) for file responsibilities, er
 
 Embeddings are computed locally. Qdrant stores vectors **and paragraph text with source metadata**. Groq receives each question plus the retrieved text and its source labels over HTTPS. `embeddings_output.json` also contains the full paragraph text alongside its vectors.
 
-Zero Data Retention is configured in your Groq organization's [Data Controls](https://console.groq.com/settings/data-controls), not in Python. The user confirmed enabling it successfully; this code does not inspect or enforce that setting. See [Groq's data documentation](https://console.groq.com/docs/your-data) for its scope.
+Zero Data Retention is configured in your Groq organization's [Data Controls](https://console.groq.com/settings/data-controls), not in Python. Enable it for your own organization; this code does not inspect or enforce that setting. See [Groq's data documentation](https://console.groq.com/docs/your-data) for its scope.
 
 ## Earlier menu search demo
 
@@ -83,7 +84,7 @@ Zero Data Retention is configured in your Groq organization's [Data Controls](ht
 
 This demo uses Qdrant cloud inference rather than the main pipeline's local embeddings. Its indexing script unconditionally creates the collection, so rerunning it against an existing `items` collection can fail. It does not generate answers through Groq.
 
-## Retrieval regression checks
+## Tests
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v

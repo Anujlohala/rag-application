@@ -27,8 +27,8 @@ The collection uses cosine similarity. Filtered queries require a keyword payloa
 
 ## Retrieval and answer generation
 
-1. Embed the question locally using the same configured embedding model.
-2. Match named subjects to biography filenames. For multiple matches, ask Groq to produce one standalone question per subject and validate that every subject is present. Embed and search each question separately. Each subject gets its introduction, up to five relevant paragraphs by default (or a larger explicit limit), and the following paragraphs for continuity. Deduplicate point IDs. For questions without a matched subject, retrieve the global top three points from `actor_knowledge`.
+1. Load the question and identify named subjects from biography filenames.
+2. For multiple matches, ask Groq to produce one standalone question per subject and validate that every subject is present. Embed and search each question separately. Each subject gets its introduction, up to five relevant paragraphs by default (or a larger explicit limit), and the following paragraphs for continuity. Deduplicate point IDs. For questions without a matched subject, retrieve the global top three points from `actor_knowledge`.
 3. Label the available excerpts with source paths and paragraph numbers.
 4. Send each standalone question with only its subject's excerpts to `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY`. Assemble multi-subject answers into explicit sections with unique citation labels; single-subject answers still use one generation call.
 5. Display the generated answer plus the retrieved source filenames and paragraph numbers.
@@ -38,6 +38,22 @@ The default model is `openai/gpt-oss-20b`; `GROQ_MODEL` can select another model
 The system prompt asks the model to use only the excerpts, treat them as reference data, cite labels such as `[1]`, and acknowledge missing information. These instructions do not guarantee factual accuracy or correct citations. Similarity scores measure retrieval similarity, not answer confidence.
 
 HTTPS certificate verification uses the `certifi` trust bundle. The key is loaded from the environment and placed in the authorization header; it is not printed. Groq Zero Data Retention remains an organization setting that this code does not verify.
+
+## Groq calls and system prompts
+
+All hosted-model requests are implemented in [answer.py](answer.py):
+
+| Function | Purpose |
+| --- | --- |
+| `request_completion(body)` | Reads `GROQ_API_KEY`, builds the HTTPS request, calls Groq using `urlopen()`, and handles HTTP or connection failures. |
+| `decompose_question(question, subjects)` | Supplies the planning system prompt and requests one JSON question per actor. It calls `request_completion(body)` and validates the returned plan. |
+| `generate_answer_with_metadata(question, results)` | Supplies the answer system prompt, labels the retrieved excerpts, and calls `request_completion(body)` to generate an answer. |
+
+The **answer system prompt** is the message with `"role": "system"` inside `generate_answer_with_metadata()`. It requires document-grounded answers and citations, treats excerpts as reference data, and asks the model to acknowledge missing facts. The user message carries the question and excerpts separately.
+
+The **planning system prompt** is the system message inside `decompose_question()`. It asks for standalone questions for every named actor, preserves which fact belongs to which actor, and requires a JSON object keyed by the source filenames. It does not supply biography facts.
+
+[query.py](query.py) coordinates these calls: `main()` plans multi-person requests, `search_chunks()` retrieves context, and `answer_question()` generates each person's section. The CLI shows the answer and simple file/paragraph references; internal provider metadata is not displayed.
 
 ## Troubleshooting
 
@@ -64,8 +80,8 @@ The reviewed code implements the intended local-embedding → Qdrant → Groq fl
 - **No embedding compatibility check on existing data.** Upload checks vector length but does not validate an existing collection's schema or enforce that query and stored model names match. Rebuild the dedicated collection when changing embedding models, even if vector sizes match.
 - **Collection-wide synchronization.** A partial or stale non-empty snapshot removes points absent from that snapshot after upload. Deterministic IDs make repeats stable, but the two upload stages are not transactional.
 - **Partial error handling.** Groq HTTP and connectivity errors have friendly messages. Malformed responses, Qdrant retrieval failures, and configuration errors can still produce tracebacks. Handled Groq errors print a message and return a successful process exit status.
-- **Setup is not pinned.** There is no Python dependency manifest. Five retrieval regression tests now run against in-memory Qdrant with fixed test vectors; answer metadata also has mocked API regression tests; upload does not have committed automated tests. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
-- **Git ignore coverage is limited.** `.env` and `.cache/` are ignored, but `.venv/`, `__pycache__/`, and generated embedding output are not. The embedding snapshot includes document text; review generated files before committing.
+- **Setup is not pinned.** There is no Python dependency manifest. The current 20 automated tests cover retrieval, metadata, question planning, and multi-person answer assembly; upload does not have committed automated tests. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
+- **Generated files and credentials.** `.gitignore` excludes `.env` files, `.venv/`, `.cache/`, Python bytecode, and `embeddings_output.json`. The embedding snapshot includes document text and must be regenerated after cloning.
 
 ## Validation record
 
@@ -97,7 +113,7 @@ Metadata contains the provider, returned model (falling back to the requested mo
 
 `response_seconds` measures the generation request locally, including TLS setup, networking, provider processing, and response parsing; it excludes embedding and Qdrant retrieval. Completion token counts come from the API and may include reasoning tokens. Sources describe excerpts supplied to the model, not a verified list of citations used in the answer. Scores remain similarity measurements, not confidence.
 
-Five metadata tests cover provider values, missing usage, source-label alignment, empty context without an API call, and the existing text-only interface. Run the project tests with `.venv/bin/python -m unittest discover -s tests -v`.
+Six metadata tests cover provider values, missing usage, source-label alignment, global labels across separate answers, empty context without an API call, and the existing text-only interface. Run the project tests with `.venv/bin/python -m unittest discover -s tests -v`.
 
 ## Multi-part validation
 
