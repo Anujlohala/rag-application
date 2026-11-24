@@ -12,7 +12,7 @@ For a short introduction to the concepts and both pipelines, read the [junior de
 | `chunking.py` | Splits on blank lines, skips empty paragraphs, and assigns each source's non-empty paragraphs numbers starting at 1. |
 | `embedding.py` | Loads and caches FastEmbed's `BAAI/bge-small-en-v1.5`; converts text into a 384-dimensional vector. |
 | `store_embedding.py` | Creates `actor_knowledge` and required payload indexes if needed, uploads the saved snapshot, then removes outdated points. |
-| `query.py` | Loads `.env`, embeds one question, retrieves biography-aware context, calls Groq, and displays the answer and sources. |
+| `query.py` | Loads `.env`, embeds one question, retrieves biography-aware context, calls Groq, and displays the answer with source filenames and paragraph numbers. |
 | `answer.py` | Builds the grounded prompt and sends an authenticated HTTPS request to Groq's chat-completions endpoint. |
 
 ## Indexing and storage
@@ -28,10 +28,10 @@ The collection uses cosine similarity. Filtered queries require a keyword payloa
 ## Retrieval and answer generation
 
 1. Embed the question locally using the same configured embedding model.
-2. Match named subjects to biography filenames. For each match, retrieve its introduction (paragraph 1) and up to `ceil(3 / number_of_subjects)` relevant paragraphs, deduplicating point IDs. For questions without a matched subject, retrieve the global top three points from `actor_knowledge`. The named-subject result count can exceed three.
+2. Match named subjects to biography filenames. For multiple matches, ask Groq to produce one standalone question per subject and validate that every subject is present. Embed and search each question separately. Each subject gets its introduction, up to five relevant paragraphs by default (or a larger explicit limit), and the following paragraphs for continuity. Deduplicate point IDs. For questions without a matched subject, retrieve the global top three points from `actor_knowledge`.
 3. Label the available excerpts with source paths and paragraph numbers.
-4. Send the question and excerpts to `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY`.
-5. Display the generated answer plus the retrieved sources and similarity scores.
+4. Send each standalone question with only its subject's excerpts to `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY`. Assemble multi-subject answers into explicit sections with unique citation labels; single-subject answers still use one generation call.
+5. Display the generated answer plus the retrieved source filenames and paragraph numbers.
 
 The default model is `openai/gpt-oss-20b`; `GROQ_MODEL` can select another model available to the account. For GPT-OSS 20B and 120B, the request uses low reasoning effort and excludes reasoning from the returned response. Requests use temperature 0, a 2,048-token completion budget, and a 60-second network timeout.
 
@@ -64,7 +64,7 @@ The reviewed code implements the intended local-embedding → Qdrant → Groq fl
 - **No embedding compatibility check on existing data.** Upload checks vector length but does not validate an existing collection's schema or enforce that query and stored model names match. Rebuild the dedicated collection when changing embedding models, even if vector sizes match.
 - **Collection-wide synchronization.** A partial or stale non-empty snapshot removes points absent from that snapshot after upload. Deterministic IDs make repeats stable, but the two upload stages are not transactional.
 - **Partial error handling.** Groq HTTP and connectivity errors have friendly messages. Malformed responses, Qdrant retrieval failures, and configuration errors can still produce tracebacks. Handled Groq errors print a message and return a successful process exit status.
-- **Setup is not pinned.** There is no Python dependency manifest. Five retrieval regression tests now run against in-memory Qdrant with fixed test vectors; generation and upload do not have committed automated tests. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
+- **Setup is not pinned.** There is no Python dependency manifest. Five retrieval regression tests now run against in-memory Qdrant with fixed test vectors; answer metadata also has mocked API regression tests; upload does not have committed automated tests. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
 - **Git ignore coverage is limited.** `.env` and `.cache/` are ignored, but `.venv/`, `__pycache__/`, and generated embedding output are not. The embedding snapshot includes document text; review generated files before committing.
 
 ## Validation record
@@ -77,12 +77,28 @@ During the Groq integration, the following checks passed:
 
 The documentation review passed Python syntax, saved vector-dimension, and documented file-path checks. Source-to-snapshot comparison detected the Aamir mismatch described above. It did not modify cloud data or rerun live provider calls.
 
-## Multi-person retrieval fix
+## Multiple people and multiple requested facts
 
-Reproducing `do you know who salman and aamir are?` originally returned three Aamir paragraphs and no Salman context. Retrieval now includes introductions and relevant paragraphs for both named subjects. This supplies identity information without relaxing the document-only answer prompt.
+The CLI plans one standalone question per named actor before retrieval. For example, “children of Aamir Khan and birth date of Shah Rukh Khan” becomes a children question for Aamir and a birth-date question for Shah Rukh. Plans with missing subjects, unexpected subjects, invalid JSON, or mixed subject names are rejected with a retry message. Semantic accuracy of the rewritten questions still depends on the model.
 
-Subject matching is based on filenames, not general entity recognition: aliases unrelated to filenames, misspellings, and follow-up pronouns are not resolved. The CLI handles one question per run and has no conversation memory.
+Each standalone question is embedded independently, filtered to its actor's source, and given a full retrieval allowance. Following paragraphs are included because related facts can continue beyond the highest-ranked paragraph. Generation runs independently for each actor using only that actor's question and context. The application joins all sections directly, keeping source labels unique, so a final model rewrite cannot drop a section. Missing context produces an explicit message under that actor's heading.
 
-Run `.venv/bin/python -m unittest discover -s tests -v` from the project root. The five tests cover two-subject introductions, single-subject details, spaced and case-insensitive names, global retrieval, deduplication, and partial-name boundaries.
+For two actors, this uses three Groq calls: one planning call plus two answer calls. It therefore takes more API requests than a single answer. No cloud documents are modified by querying.
 
-After the fix, live end-to-end checks answered the original Salman-and-Aamir question with descriptions of both actors and source citations. The Shah Rukh Khan birth-date question also continued to return the correct cited answer. All five retrieval regression tests passed.
+Subject matching still uses biography filenames; arbitrary aliases, misspellings, unnamed subjects, and conversational pronouns are not generally resolved. This is subject-based decomposition rather than a general task planner. Cross-person comparison questions currently produce each person's relevant facts in separate sections rather than a guaranteed final comparison. Each CLI run has no conversation memory.
+
+Run `.venv/bin/python -m unittest discover -s tests -v`. Tests cover independent search embeddings, per-person retrieval coverage, continuation paragraphs, plan validation, isolated answer contexts, missing context, and global source labels, alongside the existing behavior.
+
+## Answer metadata
+
+`generate_answer_with_metadata(question, results)` returns a dictionary with `answer` and `metadata`. The existing `generate_answer(question, results)` still returns only the answer string. The CLI uses the structured function but displays only source filenames and paragraph numbers after the answer, for example `[1] salman.txt, paragraph 1`. Provider details, timing, token counts, scores, and embedding model names are not displayed.
+
+Metadata contains the provider, returned model (falling back to the requested model), finish reason, input/completion/total token counts, and context sources with labels, paths, paragraph numbers, similarity scores, and stored embedding model names. Missing token counts remain unknown rather than being reported as zero. No API keys are included.
+
+`response_seconds` measures the generation request locally, including TLS setup, networking, provider processing, and response parsing; it excludes embedding and Qdrant retrieval. Completion token counts come from the API and may include reasoning tokens. Sources describe excerpts supplied to the model, not a verified list of citations used in the answer. Scores remain similarity measurements, not confidence.
+
+Five metadata tests cover provider values, missing usage, source-label alignment, empty context without an API call, and the existing text-only interface. Run the project tests with `.venv/bin/python -m unittest discover -s tests -v`.
+
+## Multi-part validation
+
+All 20 automated tests passed after the multi-person changes. Live checks returned the document-supported children of both actors, including Aamir's Azad Rao Khan from the continuation paragraph, and correctly separated a children question for Aamir from a birth-date question for Shah Rukh. A subsequent single-person live check reached Groq's free-tier rate limit after the repeated requests; the CLI displayed its retry message.

@@ -39,12 +39,12 @@ Question → Question vector → Retrieve excerpts from Qdrant
 ```
 
 1. **Read the question — `query.py`.** Load connection settings and API keys from the root `.env` file.
-2. **Embed the question — `embedding.py`.** Use the same embedding model as the documents so their vectors can be compared meaningfully.
-3. **Retrieve context — `query.py`.** Qdrant uses cosine similarity to rank vectors by their direction. If a question names a biography, retrieve its introduction and relevant paragraphs. For multiple named actors, include each actor. Otherwise, retrieve the global top three matches. Duplicate points are removed.
+2. **Separate and embed the questions — `answer.py` and `embedding.py`.** For multiple named actors, Groq rewrites the request into one standalone question per actor. The plan must include every actor. Embed each question with the same embedding model as the documents so their vectors can be compared meaningfully.
+3. **Retrieve context — `query.py`.** Qdrant uses cosine similarity to rank vectors by their direction. For each named biography, retrieve its introduction, up to five relevant paragraphs by default, and the following paragraphs to capture continuing facts. Each actor gets the full retrieval allowance. Otherwise, retrieve the global top three matches. Duplicate points are removed.
 4. **Build the prompt — `answer.py`.** Label excerpts `[1]`, `[2]`, and so on. Include the question and instructions to use only the supplied text, cite sources, and acknowledge missing information.
-5. **Generate and display — `answer.py` and `query.py`.** Send the prompt to Groq over HTTPS using `GROQ_API_KEY`. The default model is `openai/gpt-oss-20b`. Print its answer and the retrieved source paths, paragraph numbers, and similarity scores.
+5. **Generate and display — `answer.py` and `query.py`.** Send the prompt to Groq over HTTPS using `GROQ_API_KEY`. The default model is `openai/gpt-oss-20b`. For a multi-actor request, generate each actor's answer separately using that actor's question and excerpts, then join the sections. Print the answer followed by source filenames and paragraph numbers, for example `[1] salman.txt, paragraph 1`. Citation labels remain unique across sections.
 
-**Example:** “Do you know who Salman and Aamir are?” Previously, global search returned only Aamir paragraphs. The current retrieval includes both actors' introductions, giving Groq evidence to describe both. Better answers depend on retrieving the right context.
+**Example:** “Do you know who Salman and Aamir are?” Previously, global search returned only Aamir paragraphs. The current flow separately retrieves and answers the request for both actors, giving each its own section. Better answers depend on retrieving the right context.
 
 ## Run and explore
 

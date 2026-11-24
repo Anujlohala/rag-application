@@ -54,7 +54,7 @@ Generate the local embedding snapshot, then upload it:
 .venv/bin/python src/basic-rag/store_embedding.py
 ```
 
-For named biographies, retrieval includes each named subject's introduction and relevant paragraphs. Other questions use the global top three matches. Names are matched against biography filenames, including spaced forms such as `Shah Rukh`.
+For multiple named biographies, Groq first turns the request into a separate question for each actor. Each question gets its own embedding, source-filtered retrieval, and answer section. Retrieval includes the introduction, up to five relevant paragraphs by default, and their following paragraphs for continuity. Other questions use the global top three matches. Names are matched against biography filenames, including spaced forms such as `Shah Rukh`.
 
 Ask a question:
 
@@ -89,4 +89,4 @@ This demo uses Qdrant cloud inference rather than the main pipeline's local embe
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-These five tests use in-memory Qdrant and a fixed test embedding; they do not call cloud APIs.
+The retrieval tests use in-memory Qdrant and a fixed test embedding. Answer metadata tests use mocked API responses. Planning and multi-person assembly tests also use mocked responses. These tests do not call cloud APIs.

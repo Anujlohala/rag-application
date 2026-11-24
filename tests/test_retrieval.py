@@ -39,6 +39,7 @@ class RetrievalTests(unittest.TestCase):
             ('aamir.txt', 2, [1.0, 0.0]),
             ('aamir.txt', 3, [1.0, 0.1]),
             ('aamir.txt', 4, [1.0, 0.2]),
+            ('aamir.txt', 5, [-1.0, 0.0]),
             ('salman.txt', 1, [0.2, 1.0]),
             ('salman.txt', 2, [0.3, 1.0]),
             ('shahrukh.txt', 1, [0.1, 1.0]),
@@ -61,6 +62,26 @@ class RetrievalTests(unittest.TestCase):
         self.assertTrue(all(p.payload['source'] == 'aamir.txt' for p in results))
         self.assertIn(2, [p.payload['paragraph_number'] for p in results])
         self.assertIn(1, [p.payload['paragraph_number'] for p in results])
+
+    def test_multiple_people_do_not_reduce_each_persons_search_budget(self):
+        results = search_chunks(self.client, 'What are the children names of Aamir and Salman?')
+        aamir_paragraphs = {p.payload['paragraph_number'] for p in results if p.payload['source'] == 'aamir.txt'}
+        self.assertTrue({1, 2, 3, 4}.issubset(aamir_paragraphs))
+
+    def test_each_person_gets_a_separate_question_embedding(self):
+        with patch('query.generate_embedding', return_value=[1.0, 0.0]) as embed:
+            search_chunks(self.client, 'What are the children names of Aamir Khan and Shah Rukh Khan?')
+        questions = [call.args[0].lower() for call in embed.call_args_list]
+        self.assertEqual(len(questions), 2)
+        self.assertIn('aamir khan', questions[0])
+        self.assertNotIn('shah rukh', questions[0])
+        self.assertIn('shah rukh khan', questions[1])
+        self.assertNotIn('aamir', questions[1])
+        self.assertTrue(all('children' in question for question in questions))
+
+    def test_next_paragraph_can_supply_low_similarity_continuation(self):
+        results = search_chunks(self.client, 'What are Aamir children names?')
+        self.assertIn(5, [point.payload['paragraph_number'] for point in results])
 
     def test_spaced_name_matches_biography(self):
         results = search_chunks(self.client, 'Who is Shah Rukh Khan?')
