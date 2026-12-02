@@ -7,8 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'basic-rag'))
-from answer import generate_answer, generate_answer_with_metadata
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from rag.llm.llm_client import generate_answer, generate_answer_with_metadata
 
 
 class AnswerMetadataTests(unittest.TestCase):
@@ -23,8 +23,8 @@ class AnswerMetadataTests(unittest.TestCase):
 
     def call(self, data, points=None, function=generate_answer_with_metadata, **kwargs):
         response = io.BytesIO(json.dumps(data).encode())
-        with patch('answer.urlopen', return_value=response), patch(
-            'answer.perf_counter', side_effect=[10.0, 10.25]
+        with patch('rag.llm.llm_client.urlopen', return_value=response), patch(
+            'rag.llm.llm_client.perf_counter', side_effect=[10.0, 10.25]
         ):
             return function('Who is Salman?', self.points if points is None else points, **kwargs)
 
@@ -61,7 +61,7 @@ class AnswerMetadataTests(unittest.TestCase):
         self.assertEqual(metadata['sources'][0]['label'], '[2]')
 
     def test_no_context_does_not_call_api(self):
-        with patch('answer.urlopen') as api:
+        with patch('rag.llm.llm_client.urlopen') as api:
             response = generate_answer_with_metadata('Who?', [])
         api.assert_not_called()
         self.assertIsNone(response['metadata']['model'])

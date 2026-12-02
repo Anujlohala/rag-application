@@ -8,9 +8,9 @@ from unittest.mock import patch
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, VectorParams
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'basic-rag'))
-from query import search_chunks
-from store_embedding import COLLECTION_NAME
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from rag.retrieval.retriever import named_subjects, search_chunks, subject_query
+from rag.vectordb.vector_store import COLLECTION_NAME
 
 
 class RetrievalTests(unittest.TestCase):
@@ -22,10 +22,10 @@ class RetrievalTests(unittest.TestCase):
         kb.mkdir(parents=True)
         for source in ['aamir.txt', 'salman.txt', 'shahrukh.txt']:
             (kb / source).touch()
-        self.root_patch = patch('query.PROJECT_ROOT', root)
+        self.root_patch = patch('rag.retrieval.retriever.KNOWLEDGE_BASE', kb)
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
-        self.embedding_patch = patch('query.generate_embedding', return_value=[1.0, 0.0])
+        self.embedding_patch = patch('rag.retrieval.retriever.generate_embedding', return_value=[1.0, 0.0])
         self.embedding_patch.start()
         self.addCleanup(self.embedding_patch.stop)
         self.client = QdrantClient(':memory:')
@@ -69,7 +69,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertTrue({1, 2, 3, 4}.issubset(aamir_paragraphs))
 
     def test_each_person_gets_a_separate_question_embedding(self):
-        with patch('query.generate_embedding', return_value=[1.0, 0.0]) as embed:
+        with patch('rag.retrieval.retriever.generate_embedding', return_value=[1.0, 0.0]) as embed:
             search_chunks(self.client, 'What are the children names of Aamir Khan and Shah Rukh Khan?')
         questions = [call.args[0].lower() for call in embed.call_args_list]
         self.assertEqual(len(questions), 2)
@@ -86,6 +86,24 @@ class RetrievalTests(unittest.TestCase):
     def test_spaced_name_matches_biography(self):
         results = search_chunks(self.client, 'Who is Shah Rukh Khan?')
         self.assertEqual({p.payload['source'] for p in results}, {'shahrukh.txt'})
+
+    def test_amir_alias_retrieves_aamir_introduction(self):
+        with patch('rag.retrieval.retriever.generate_embedding', return_value=[1.0, 0.0]) as embed:
+            results = search_chunks(self.client, 'when was amir khan came to earth')
+        self.assertEqual({p.payload['source'] for p in results}, {'aamir.txt'})
+        self.assertIn(1, [p.payload['paragraph_number'] for p in results])
+        self.assertIn('Aamir Khan', embed.call_args.args[0])
+
+    def test_alias_and_other_actor_keep_separate_questions(self):
+        question = 'When were AMIR KHAN and Salman Khan born?'
+        subjects = named_subjects(question)
+        self.assertEqual([s['source'] for s in subjects], ['aamir.txt', 'salman.txt'])
+        aamir_question = subject_query(question, subjects[0], subjects)
+        self.assertIn('Aamir Khan', aamir_question)
+        self.assertNotIn('Salman', aamir_question)
+
+    def test_alias_does_not_match_inside_an_unrelated_name(self):
+        self.assertEqual(named_subjects('Who is Amira Khan?'), [])
 
     def test_unnamed_question_uses_global_top_three(self):
         results = search_chunks(self.client, 'Which films won awards?')

@@ -1,6 +1,6 @@
 # Basic RAG
 
-The current example retrieves actor biography paragraphs from Qdrant Cloud and generates a grounded answer through Groq. See the [project README](../../README.md) for installation, `.env` configuration, and commands.
+The current example retrieves actor biography paragraphs from Qdrant Cloud and generates a grounded answer through Groq. See the [project README](../README.md) for installation, `.env` configuration, and commands.
 
 For a short introduction to the concepts and both pipelines, read the [junior developer study guide](STUDY_GUIDE.md).
 
@@ -8,12 +8,16 @@ For a short introduction to the concepts and both pipelines, read the [junior de
 
 | File | Responsibility |
 | --- | --- |
-| `index.py` | Reads sorted `.txt` files from `src/knowledge_base/`, chunks them, generates embeddings, and writes `embeddings_output.json` at the project root. |
-| `chunking.py` | Splits on blank lines, skips empty paragraphs, and assigns each source's non-empty paragraphs numbers starting at 1. |
-| `embedding.py` | Loads and caches FastEmbed's `BAAI/bge-small-en-v1.5`; converts text into a 384-dimensional vector. |
-| `store_embedding.py` | Creates `actor_knowledge` and required payload indexes if needed, uploads the saved snapshot, then removes outdated points. |
-| `query.py` | Loads `.env`, embeds one question, retrieves biography-aware context, calls Groq, and displays the answer with source filenames and paragraph numbers. |
-| `answer.py` | Builds the grounded prompt and sends an authenticated HTTPS request to Groq's chat-completions endpoint. |
+| `src/rag/pipeline.py` | Coordinates indexing and assembles single/multi-person answers. Indexing reads sorted `.txt` files from `src/knowledge_base/`, chunks them, generates embeddings, and writes `embeddings_output.json` at the project root. |
+| `src/rag/chunking/chunker.py` | Splits on blank lines, skips empty paragraphs, and assigns each source's non-empty paragraphs numbers starting at 1. |
+| `src/rag/embeddings/embedder.py` | Loads and caches FastEmbed's `BAAI/bge-small-en-v1.5`; converts text into a 384-dimensional vector. |
+| `src/rag/vectordb/vector_store.py` | Creates `actor_knowledge` and required payload indexes if needed, uploads the saved snapshot, then removes outdated points. |
+| `src/rag/retrieval/retriever.py` | Matches subject names, embeds focused questions, and retrieves biography-aware context. |
+| `src/rag/ingestion/loader.py` | Reads sorted UTF-8 biography text files. |
+| `src/rag/cli.py` | Loads `.env`, dispatches commands, plans multi-person requests, and prints answers and references. |
+| `src/rag/prompts/prompt_templates.py` | Stores answer and question-planning system prompts. |
+| `src/rag/config.py` | Loads non-secret defaults from the root `config.yaml` and defines shared paths. |
+| `src/rag/llm/llm_client.py` | Builds the grounded prompt and sends an authenticated HTTPS request to Groq's chat-completions endpoint. |
 
 ## Indexing and storage
 
@@ -41,7 +45,7 @@ HTTPS certificate verification uses the `certifi` trust bundle. The key is loade
 
 ## Groq calls and system prompts
 
-All hosted-model requests are implemented in [answer.py](answer.py):
+All hosted-model requests are implemented in [src/rag/llm/llm_client.py](../src/rag/llm/llm_client.py):
 
 | Function | Purpose |
 | --- | --- |
@@ -49,11 +53,11 @@ All hosted-model requests are implemented in [answer.py](answer.py):
 | `decompose_question(question, subjects)` | Supplies the planning system prompt and requests one JSON question per actor. It calls `request_completion(body)` and validates the returned plan. |
 | `generate_answer_with_metadata(question, results)` | Supplies the answer system prompt, labels the retrieved excerpts, and calls `request_completion(body)` to generate an answer. |
 
-The **answer system prompt** is the message with `"role": "system"` inside `generate_answer_with_metadata()`. It requires document-grounded answers and citations, treats excerpts as reference data, and asks the model to acknowledge missing facts. The user message carries the question and excerpts separately.
+The **answer system prompt** comes from `answer_system_prompt()` in `src/rag/prompts/prompt_templates.py`. It requires document-grounded answers and citations, treats excerpts as reference data, and asks the model to acknowledge missing facts. The user message carries the question and excerpts separately.
 
-The **planning system prompt** is the system message inside `decompose_question()`. It asks for standalone questions for every named actor, preserves which fact belongs to which actor, and requires a JSON object keyed by the source filenames. It does not supply biography facts.
+The **planning system prompt** is `PLANNING_SYSTEM_PROMPT` in `src/rag/prompts/prompt_templates.py`. It asks for standalone questions for every named actor, preserves which fact belongs to which actor, and requires a JSON object keyed by the source filenames. It does not supply biography facts.
 
-[query.py](query.py) coordinates these calls: `main()` plans multi-person requests, `search_chunks()` retrieves context, and `answer_question()` generates each person's section. The CLI shows the answer and simple file/paragraph references; internal provider metadata is not displayed.
+`src/rag/cli.py` plans multi-person requests, `retrieval/retriever.py` retrieves context, and `pipeline.py` assembles each person's answer section. The CLI shows the answer and simple file/paragraph references; internal provider metadata is not displayed.
 
 ## Troubleshooting
 
@@ -62,11 +66,11 @@ The **planning system prompt** is the system message inside `decompose_question(
 | Missing Qdrant configuration | Set `QDRANT_HOST` and `QDRANT_API_KEY` in the root `.env`. |
 | Missing Groq key | Set `GROQ_API_KEY` in the root `.env`. |
 | Groq HTTP 401 | Check that the API key is valid. |
-| Groq HTTP 429 | Wait and retry; request or token limits may have been reached. Context size is currently controlled by editing the retrieval limit or chunking code. |
+| Groq HTTP 429 | Wait and retry; request or token limits may have been reached. Context size is controlled by retrieval limits in `config.yaml` and the paragraph chunking strategy. |
 | Groq HTTP 400, 403, or 404 | Check the model, request parameters, model access, and account permissions; the current error message groups these cases together. |
 | Cannot reach Groq | Check connectivity and the installed `certifi` bundle. Certificate failures and connection failures currently share one message. |
 | Empty or truncated answer | Retry or narrow the question; completion tokens include the model's reasoning budget. |
-| Qdrant collection missing | Run `index.py`, then `store_embedding.py`. |
+| Qdrant collection missing | Run `main.py index`, then `main.py upload`. |
 | Answers use old documents | Regenerate and upload the snapshot after editing source files. |
 
 ## Code review — November 23, 2026
@@ -80,7 +84,7 @@ The reviewed code implements the intended local-embedding → Qdrant → Groq fl
 - **No embedding compatibility check on existing data.** Upload checks vector length but does not validate an existing collection's schema or enforce that query and stored model names match. Rebuild the dedicated collection when changing embedding models, even if vector sizes match.
 - **Collection-wide synchronization.** A partial or stale non-empty snapshot removes points absent from that snapshot after upload. Deterministic IDs make repeats stable, but the two upload stages are not transactional.
 - **Partial error handling.** Groq HTTP and connectivity errors have friendly messages. Malformed responses, Qdrant retrieval failures, and configuration errors can still produce tracebacks. Handled Groq errors print a message and return a successful process exit status.
-- **Setup is not pinned.** There is no Python dependency manifest. The current 20 automated tests cover retrieval, metadata, question planning, and multi-person answer assembly; upload does not have committed automated tests. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
+- **Setup at the November review was not pinned.** The December restructure adds a pinned `requirements.txt` and a `pyproject.toml` for editable installation. The original review covered 20 tests. The December restructure passes 26 tests, including indexing and in-memory upload synchronization. The reviewed environment has FastEmbed 0.9.1, qdrant-client 1.20.0, python-dotenv 1.2.4, and certifi 2026.10.23; these are observed versions, not a tested compatibility range.
 - **Generated files and credentials.** `.gitignore` excludes `.env` files, `.venv/`, `.cache/`, Python bytecode, and `embeddings_output.json`. The embedding snapshot includes document text and must be regenerated after cloning.
 
 ## Validation record
@@ -101,7 +105,7 @@ Each standalone question is embedded independently, filtered to its actor's sour
 
 For two actors, this uses three Groq calls: one planning call plus two answer calls. It therefore takes more API requests than a single answer. No cloud documents are modified by querying.
 
-Subject matching still uses biography filenames; arbitrary aliases, misspellings, unnamed subjects, and conversational pronouns are not generally resolved. This is subject-based decomposition rather than a general task planner. Cross-person comparison questions currently produce each person's relevant facts in separate sections rather than a guaranteed final comparison. Each CLI run has no conversation memory.
+Subject matching uses biography filenames and a small alias list in `src/rag/retrieval/retriever.py`. The known spelling `Amir` maps to `Aamir` before retrieval. Other arbitrary aliases, misspellings, unnamed subjects, and conversational pronouns are not generally resolved. This is subject-based decomposition rather than a general task planner. Cross-person comparison questions currently produce each person's relevant facts in separate sections rather than a guaranteed final comparison. Each CLI run has no conversation memory.
 
 Run `.venv/bin/python -m unittest discover -s tests -v`. Tests cover independent search embeddings, per-person retrieval coverage, continuation paragraphs, plan validation, isolated answer contexts, missing context, and global source labels, alongside the existing behavior.
 

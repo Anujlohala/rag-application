@@ -1,11 +1,9 @@
-from pathlib import Path
 from functools import lru_cache
 
 from fastembed import TextEmbedding
 
 
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
-CACHE_DIR = Path(__file__).resolve().parents[2] / ".cache" / "fastembed"
+from rag.config import CACHE_DIR, MODEL_NAME
 
 
 @lru_cache(maxsize=1)

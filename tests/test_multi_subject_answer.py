@@ -6,9 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'basic-rag'))
-from answer import generate_answer_with_metadata
-from query import answer_question
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from rag.llm.llm_client import generate_answer_with_metadata
+from rag.pipeline import answer_question
 
 
 class MultiSubjectAnswerTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class MultiSubjectAnswerTests(unittest.TestCase):
         kb.mkdir(parents=True)
         for filename in ('aamir.txt', 'shahrukh.txt'):
             (kb / filename).touch()
-        root_patch = patch('query.PROJECT_ROOT', root)
+        root_patch = patch('rag.retrieval.retriever.KNOWLEDGE_BASE', kb)
         root_patch.start()
         self.addCleanup(root_patch.stop)
         self.question = 'What are the children names of Shah Rukh Khan and Aamir Khan?'
@@ -36,7 +36,7 @@ class MultiSubjectAnswerTests(unittest.TestCase):
             return {'answer': f'Children of {subject}. [{citation_start}]', 'metadata': {
                 'sources': [{'label': f'[{citation_start}]', 'source': source, 'paragraph_number': 1}]
             }}
-        with patch('query.generate_answer_with_metadata', side_effect=generate) as generate_mock:
+        with patch('rag.pipeline.generate_answer_with_metadata', side_effect=generate) as generate_mock:
             response = answer_question(self.question, [self.aamir, self.shahrukh])
         self.assertEqual(generate_mock.call_count, 2)
         self.assertIn('Aamir Khan:', response['answer'])
@@ -49,7 +49,7 @@ class MultiSubjectAnswerTests(unittest.TestCase):
             if not points:
                 return generate_answer_with_metadata(question, points, **kwargs)
             return {'answer': 'Aamir has children. [1]', 'metadata': {'sources': [{'label': '[1]'}]}}
-        with patch('query.generate_answer_with_metadata', side_effect=generate):
+        with patch('rag.pipeline.generate_answer_with_metadata', side_effect=generate):
             response = answer_question(self.question, [self.aamir])
         self.assertIn('Aamir Khan:', response['answer'])
         self.assertIn("Shah Rukh Khan:\nI couldn't find", response['answer'])

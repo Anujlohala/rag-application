@@ -1,26 +1,21 @@
 import json
-import os
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
-from dotenv import load_dotenv
-from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance, Filter, FilterSelector, HasIdCondition, PayloadSchemaType, PointStruct, VectorParams,
 )
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-COLLECTION_NAME = "actor_knowledge"
-VECTOR_SIZE = 384
+from rag.config import COLLECTION_NAME, SNAPSHOT_PATH, VECTOR_SIZE
 
 
 def store_embeddings(client):
     """Sync this project's dedicated collection with the saved chunks."""
-    data = json.loads((PROJECT_ROOT / "embeddings_output.json").read_text(encoding="utf-8"))
+    data = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
     chunks = data["chunks"]
     if not chunks:
-        raise ValueError("No chunks found. Run index.py first.")
+        raise ValueError("No chunks found. Run main.py index first.")
 
     points = []
     for chunk in chunks:
@@ -74,15 +69,13 @@ def store_embeddings(client):
     print(f"Stored {len(points)} chunks and embeddings in '{COLLECTION_NAME}'.")
 
 
-if __name__ == "__main__":
-    load_dotenv(PROJECT_ROOT / ".env")
+def create_client():
+    """Connect using credentials supplied by the CLI or process environment."""
+    import os
+    from qdrant_client import QdrantClient
+
     host = os.getenv("QDRANT_HOST")
     api_key = os.getenv("QDRANT_API_KEY")
     if not host or not api_key:
         raise ValueError("Set QDRANT_HOST and QDRANT_API_KEY in your project's .env file.")
-
-    client = QdrantClient(url=host, api_key=api_key)
-    try:
-        store_embeddings(client)
-    finally:
-        client.close()
+    return QdrantClient(url=host, api_key=api_key)

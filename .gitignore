@@ -7,3 +7,10 @@ __pycache__/
 *.pyc
 .DS_Store
 embeddings_output.json
+
+# Python packaging and runtime output
+*.egg-info/
+build/
+dist/
+logs/
+*.log

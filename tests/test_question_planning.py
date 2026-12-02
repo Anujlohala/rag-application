@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'basic-rag'))
-from answer import decompose_question
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from rag.llm.llm_client import decompose_question
 
 
 class QuestionPlanningTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class QuestionPlanningTests(unittest.TestCase):
 
     def plan(self, value):
         response = {'choices': [{'message': {'content': json.dumps(value)}, 'finish_reason': 'stop'}]}
-        with patch('answer.request_completion', return_value=response):
+        with patch('rag.llm.llm_client.request_completion', return_value=response):
             return decompose_question('Children of Aamir Khan and birth date of Shah Rukh Khan?', self.subjects)
 
     def test_separate_requested_facts_are_preserved(self):

@@ -1,0 +1,11 @@
+# Non-secret defaults. Credentials belong in .env or the process environment.
+embeddings:
+  model: BAAI/bge-small-en-v1.5
+  dimensions: 384
+vectordb:
+  collection: actor_knowledge
+retrieval:
+  limit: 3
+  per_source_limit: 5
+llm:
+  model: openai/gpt-oss-20b
