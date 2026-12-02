@@ -51,26 +51,29 @@ class RetrievalTests(unittest.TestCase):
             }) for i, (source, paragraph, vector) in enumerate(rows)
         ])
 
+    def search(self, question):
+        return search_chunks(self.client, question, strategy='dense')
+
     def test_both_named_people_have_introductions(self):
-        results = search_chunks(self.client, 'do you know who salman and aamir are?')
+        results = self.search('do you know who salman and aamir are?')
         intros = {p.payload['source'] for p in results if p.payload['paragraph_number'] == 1}
         self.assertEqual(intros, {'salman.txt', 'aamir.txt'})
         self.assertEqual(len(results), len({p.id for p in results}))
 
     def test_single_person_keeps_relevant_detail(self):
-        results = search_chunks(self.client, 'Tell me about AAMIR')
+        results = self.search('Tell me about AAMIR')
         self.assertTrue(all(p.payload['source'] == 'aamir.txt' for p in results))
         self.assertIn(2, [p.payload['paragraph_number'] for p in results])
         self.assertIn(1, [p.payload['paragraph_number'] for p in results])
 
     def test_multiple_people_do_not_reduce_each_persons_search_budget(self):
-        results = search_chunks(self.client, 'What are the children names of Aamir and Salman?')
+        results = self.search('What are the children names of Aamir and Salman?')
         aamir_paragraphs = {p.payload['paragraph_number'] for p in results if p.payload['source'] == 'aamir.txt'}
         self.assertTrue({1, 2, 3, 4}.issubset(aamir_paragraphs))
 
     def test_each_person_gets_a_separate_question_embedding(self):
         with patch('rag.retrieval.retriever.generate_embedding', return_value=[1.0, 0.0]) as embed:
-            search_chunks(self.client, 'What are the children names of Aamir Khan and Shah Rukh Khan?')
+            self.search('What are the children names of Aamir Khan and Shah Rukh Khan?')
         questions = [call.args[0].lower() for call in embed.call_args_list]
         self.assertEqual(len(questions), 2)
         self.assertIn('aamir khan', questions[0])
@@ -80,16 +83,16 @@ class RetrievalTests(unittest.TestCase):
         self.assertTrue(all('children' in question for question in questions))
 
     def test_next_paragraph_can_supply_low_similarity_continuation(self):
-        results = search_chunks(self.client, 'What are Aamir children names?')
+        results = self.search('What are Aamir children names?')
         self.assertIn(5, [point.payload['paragraph_number'] for point in results])
 
     def test_spaced_name_matches_biography(self):
-        results = search_chunks(self.client, 'Who is Shah Rukh Khan?')
+        results = self.search('Who is Shah Rukh Khan?')
         self.assertEqual({p.payload['source'] for p in results}, {'shahrukh.txt'})
 
     def test_amir_alias_retrieves_aamir_introduction(self):
         with patch('rag.retrieval.retriever.generate_embedding', return_value=[1.0, 0.0]) as embed:
-            results = search_chunks(self.client, 'when was amir khan came to earth')
+            results = self.search('when was amir khan came to earth')
         self.assertEqual({p.payload['source'] for p in results}, {'aamir.txt'})
         self.assertIn(1, [p.payload['paragraph_number'] for p in results])
         self.assertIn('Aamir Khan', embed.call_args.args[0])
@@ -106,12 +109,12 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(named_subjects('Who is Amira Khan?'), [])
 
     def test_unnamed_question_uses_global_top_three(self):
-        results = search_chunks(self.client, 'Which films won awards?')
+        results = self.search('Which films won awards?')
         self.assertEqual(len(results), 3)
         self.assertEqual({p.payload['paragraph_number'] for p in results}, {2, 3, 4})
 
     def test_partial_names_do_not_select_a_person(self):
-        results = search_chunks(self.client, 'Who is salmanella?')
+        results = self.search('Who is salmanella?')
         self.assertEqual({p.payload['source'] for p in results}, {'aamir.txt'})
 
 

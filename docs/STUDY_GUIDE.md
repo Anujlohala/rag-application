@@ -34,13 +34,14 @@ Uploading updates existing points and removes points missing from the snapshot. 
 Run this pipeline for each question.
 
 ```text
-Question → Question vector → Retrieve excerpts from Qdrant
+Question → Dense similarity + BM25 keyword matching
+         → RRF combines rankings → Excerpts from Qdrant
          → Prompt with excerpts → Groq → Answer and sources
 ```
 
 1. **Read the question — `src/rag/cli.py`.** Load connection settings and API keys from the root `.env` file.
 2. **Separate and embed the questions — `src/rag/llm/llm_client.py` and `src/rag/embeddings/embedder.py`.** For multiple named actors, Groq rewrites the request into one standalone question per actor. The plan must include every actor. Embed each question with the same embedding model as the documents so their vectors can be compared meaningfully.
-3. **Retrieve context — `src/rag/retrieval/retriever.py`.** Qdrant uses cosine similarity to rank vectors by their direction. For each named biography, retrieve its introduction, up to five relevant paragraphs by default, and the following paragraphs to capture continuing facts. Each actor gets the full retrieval allowance. Otherwise, retrieve the global top three matches. Duplicate points are removed.
+3. **Retrieve context — `src/rag/retrieval/retriever.py`.** Dense retrieval uses cosine similarity to rank vectors by their direction. The default hybrid strategy also matches keywords with BM25 and combines the two ranked lists with RRF before choosing excerpts. For each named biography, retrieve its introduction, up to five relevant paragraphs by default, and the following paragraphs to capture continuing facts. Each actor gets the full retrieval allowance. Otherwise, retrieve the global top three fused matches. `--strategy dense` selects the original dense-only ranking. Duplicate points are removed.
 4. **Build the prompt — `src/rag/llm/llm_client.py`.** Label excerpts `[1]`, `[2]`, and so on. Include the question and instructions to use only the supplied text, cite sources, and acknowledge missing information.
 5. **Generate and display — `src/rag/llm/llm_client.py`, `src/rag/pipeline.py`, and `src/rag/cli.py`.** Send the prompt to Groq over HTTPS using `GROQ_API_KEY`. The default model is `openai/gpt-oss-20b`. For a multi-actor request, generate each actor's answer separately using that actor's question and excerpts, then join the sections. Print the answer followed by source filenames and paragraph numbers, for example `[1] salman.txt, paragraph 1`. Citation labels remain unique across sections.
 
@@ -79,3 +80,20 @@ For practice, ask a birth-date question, a two-actor question, and a question th
 Open [src/rag/llm/llm_client.py](../src/rag/llm/llm_client.py). `request_completion()` makes the actual Groq HTTPS request through `urlopen()`. Both `generate_answer_with_metadata()` and `decompose_question()` call it.
 
 System prompt text lives in `src/rag/prompts/prompt_templates.py`: one prompt sets rules for grounded answers and citations; the other sets rules for splitting the request into questions. The question and excerpts go in the user message. [cli.py](../src/rag/cli.py) coordinates planning, retrieval, and answer generation through the pipeline modules.
+
+## How BM25 and RRF help
+
+Dense retrieval searches by meaning. BM25 adds exact word matching, which can recover a rare title, name, number, or identifier that dense search ranks too low. It weights a term using how often it occurs in a paragraph, how common it is in the whole corpus, and paragraph length.
+
+These scores use different scales, so this project combines ranks with RRF instead of adding raw scores. With `rrf_k=60`, rank 1 contributes `1/61`; rank 2 contributes `1/62`. A paragraph at rank 2 in both lists receives `2/62`, which beats a paragraph appearing only at rank 1 in one list. Agreement helps a paragraph rise, but does not prove it answers the question.
+
+Read `retrieval/bm25.py` for keyword retrieval, `retrieval/fusion.py` for the fusion formula, and `retrieval/retriever.py` for how both fit together. BM25 uses the text already uploaded to Qdrant, not current local files. Its index is rebuilt locally once per question; this is simple for a small corpus but adds work as the collection grows.
+
+Try the same question with both commands and inspect the cited paragraphs:
+
+```bash
+.venv/bin/python main.py query --strategy hybrid
+.venv/bin/python main.py query --strategy dense
+```
+
+The hybrid regression tests include a rare identifier that dense search misses. Real-world quality still needs evaluation on representative questions.

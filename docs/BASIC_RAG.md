@@ -12,7 +12,10 @@ For a short introduction to the concepts and both pipelines, read the [junior de
 | `src/rag/chunking/chunker.py` | Splits on blank lines, skips empty paragraphs, and assigns each source's non-empty paragraphs numbers starting at 1. |
 | `src/rag/embeddings/embedder.py` | Loads and caches FastEmbed's `BAAI/bge-small-en-v1.5`; converts text into a 384-dimensional vector. |
 | `src/rag/vectordb/vector_store.py` | Creates `actor_knowledge` and required payload indexes if needed, uploads the saved snapshot, then removes outdated points. |
-| `src/rag/retrieval/retriever.py` | Matches subject names, embeds focused questions, and retrieves biography-aware context. |
+| `src/rag/retrieval/retriever.py` | Matches subject names and coordinates dense-only or dense + BM25 + RRF retrieval. |
+| `src/rag/retrieval/bm25.py` | Builds a local BM25 inverted index over uploaded Qdrant paragraph payloads. |
+| `src/rag/retrieval/fusion.py` | Fuses dense and BM25 rankings with RRF, deduplicating point IDs. |
+| `src/rag/retrieval/results.py` | Keeps cosine similarity separate from lexical and fused ranking scores. |
 | `src/rag/ingestion/loader.py` | Reads sorted UTF-8 biography text files. |
 | `src/rag/cli.py` | Loads `.env`, dispatches commands, plans multi-person requests, and prints answers and references. |
 | `src/rag/prompts/prompt_templates.py` | Stores answer and question-planning system prompts. |
@@ -32,7 +35,7 @@ The collection uses cosine similarity. Filtered queries require a keyword payloa
 ## Retrieval and answer generation
 
 1. Load the question and identify named subjects from biography filenames.
-2. For multiple matches, ask Groq to produce one standalone question per subject and validate that every subject is present. Embed and search each question separately. Each subject gets its introduction, up to five relevant paragraphs by default (or a larger explicit limit), and the following paragraphs for continuity. Deduplicate point IDs. For questions without a matched subject, retrieve the global top three points from `actor_knowledge`.
+2. For multiple matches, ask Groq to produce one standalone question per subject and validate that every subject is present. Embed and search each question separately using the configured dense or hybrid strategy. Hybrid retrieves candidates independently from dense similarity and BM25, then applies RRF before selecting paragraphs. Each subject gets its introduction, up to five relevant paragraphs by default (or a larger explicit limit), and the following paragraphs for continuity. Deduplicate point IDs. For questions without a matched subject, retrieve the global top three ranked points from `actor_knowledge`.
 3. Label the available excerpts with source paths and paragraph numbers.
 4. Send each standalone question with only its subject's excerpts to `https://api.groq.com/openai/v1/chat/completions` using `GROQ_API_KEY`. Assemble multi-subject answers into explicit sections with unique citation labels; single-subject answers still use one generation call.
 5. Display the generated answer plus the retrieved source filenames and paragraph numbers.
@@ -115,10 +118,34 @@ Run `.venv/bin/python -m unittest discover -s tests -v`. Tests cover independent
 
 Metadata contains the provider, returned model (falling back to the requested model), finish reason, input/completion/total token counts, and context sources with labels, paths, paragraph numbers, similarity scores, and stored embedding model names. Missing token counts remain unknown rather than being reported as zero. No API keys are included.
 
-`response_seconds` measures the generation request locally, including TLS setup, networking, provider processing, and response parsing; it excludes embedding and Qdrant retrieval. Completion token counts come from the API and may include reasoning tokens. Sources describe excerpts supplied to the model, not a verified list of citations used in the answer. Scores remain similarity measurements, not confidence.
+`response_seconds` measures the generation request locally, including TLS setup, networking, provider processing, and response parsing; it excludes embedding and Qdrant retrieval. Completion token counts come from the API and may include reasoning tokens. Sources describe excerpts supplied to the model, not a verified list of citations used in the answer. Cosine, BM25, and RRF scores are separate ranking signals, not confidence.
 
-Six metadata tests cover provider values, missing usage, source-label alignment, global labels across separate answers, empty context without an API call, and the existing text-only interface. Run the project tests with `.venv/bin/python -m unittest discover -s tests -v`.
+Seven metadata tests cover hybrid score separation, provider values, missing usage, source-label alignment, global labels across separate answers, empty context without an API call, and the existing text-only interface. Run the project tests with `.venv/bin/python -m unittest discover -s tests -v`.
 
 ## Multi-part validation
 
 All 20 automated tests passed after the multi-person changes. Live checks returned the document-supported children of both actors, including Aamir's Azad Rao Khan from the continuation paragraph, and correctly separated a children question for Aamir from a birth-date question for Shah Rukh. A subsequent single-person live check reached Groq's free-tier rate limit after the repeated requests; the CLI displayed its retry message.
+
+## Hybrid search implementation — December 2, 2026
+
+The default `hybrid` strategy combines dense retrieval with a local Okapi BM25 inverted index and Reciprocal Rank Fusion. Set `retrieval.strategy: dense` in `config.yaml`, pass `--strategy dense` to the CLI, or call `search_chunks(..., strategy="dense")` to select the original path. Dense-only does not scroll the corpus or build BM25.
+
+BM25 indexes the `content` payloads of all points in the configured collection using paginated `scroll(with_vectors=False)`. It uses Unicode case-folded word tokens, ignores repeated query tokens, and computes:
+
+```text
+idf(t) = log(1 + (N - df(t) + 0.5) / (df(t) + 0.5))
+BM25(q, d) = sum over matching query terms t:
+    idf(t) * tf(t,d) * (k1 + 1)
+    / (tf(t,d) + k1 * (1 - b + b * length(d) / average_length))
+RRF(d) = sum over lists containing d: 1 / (rrf_k + rank(d))
+```
+
+Empty/non-token paragraphs are excluded from BM25 statistics. Only matching documents receive lexical scores; an empty or out-of-vocabulary query produces no arbitrary BM25 hits. IDF statistics use the entire indexed collection, and source restrictions are applied before lexical top-k selection. BM25 searches the full corpus, not just the dense shortlist. Defaults: `k1=1.5`, `b=0.75`, `rrf_k=60`, and 20 candidates from each retriever. Duplicate IDs vote once in each RRF input; ties use point IDs for deterministic ordering.
+
+For multiple subjects, the BM25 corpus index is built once per call and reused with source filtering for each person's independently focused question. Source introductions and continuation paragraphs remain additional context. If an introduction also appears in the fused shortlist, its fused score metadata is retained. Output context is deduplicated, but named-subject output is not a pure RRF ordering because introductions are placed first.
+
+Hybrid source metadata adds `retrieval_scores` and `retrieval_ranks`; `similarity` retains cosine semantics. A sparse-only candidate has unknown cosine similarity rather than a fabricated value. The CLI continues to display file and paragraph citations.
+
+The index is rebuilt per call so later calls see uploads without stale process caches. This transfers and tokenizes the full collection per hybrid query, which is suitable for this small example, not a large-corpus serving design. Concurrent upload/query operations can observe mixed collection versions; paginated scroll and dense queries are not atomic. No cloud schema or data changes were made for this feature.
+
+All 47 automated tests pass using mocked embeddings, mocked LLM calls, and in-memory Qdrant. Coverage includes BM25 formula/normalization, RRF rank math and deduplication, lexical-only candidate recovery, pagination, corpus refresh, source isolation, continuation paragraphs, dense regression checks, CLI selection, and metadata semantics. These controlled checks are not a benchmark of end-to-end answer quality. For the full configuration and commands, see [dense and hybrid search](../README.md#dense-and-hybrid-search).

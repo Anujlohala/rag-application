@@ -1,7 +1,13 @@
-"""Biography matching and independent, source-filtered vector retrieval."""
+"""Biography-aware dense or hybrid retrieval, with independent subject budgets."""
+import math
 import re
 from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
-from rag.config import COLLECTION_NAME, KNOWLEDGE_BASE, PER_SOURCE_LIMIT, RETRIEVAL_LIMIT
+from rag.config import (
+    BM25_B, BM25_K1, COLLECTION_NAME, HYBRID_CANDIDATE_LIMIT, KNOWLEDGE_BASE,
+    PER_SOURCE_LIMIT, RETRIEVAL_LIMIT, RETRIEVAL_STRATEGY, RRF_K,
+)
+from rag.retrieval.bm25 import load_bm25_index
+from rag.retrieval.fusion import reciprocal_rank_fusion
 from rag.embeddings.embedder import generate_embedding
 
 
@@ -41,11 +47,44 @@ def subject_query(question, subject, subjects):
     return " ".join(question.split())
 
 
-def search_chunks(client, question, limit=RETRIEVAL_LIMIT, *, subjects=None):
-    """Retrieve independently for every named subject, or use global similarity."""
+def search_chunks(
+    client, question, limit=RETRIEVAL_LIMIT, *, subjects=None,
+    strategy=RETRIEVAL_STRATEGY, candidate_limit=HYBRID_CANDIDATE_LIMIT, rrf_k=RRF_K,
+):
+    """Retrieve with dense similarity or dense + BM25 fused by RRF.
+
+    Named subjects retain introductions and following paragraphs in addition to
+    their top-ranked results. BM25 is built once and reused for all subjects.
+    """
     if limit < 1:
         raise ValueError("The retrieval limit must be positive.")
+    if strategy not in {"dense", "hybrid"}:
+        raise ValueError("Retrieval strategy must be 'dense' or 'hybrid'.")
+    if strategy == "hybrid":
+        if not isinstance(candidate_limit, int) or candidate_limit < 1:
+            raise ValueError("The hybrid candidate limit must be a positive integer.")
+        if not math.isfinite(rrf_k) or rrf_k <= 0:
+            raise ValueError("RRF k must be finite and positive.")
     subjects = named_subjects(question) if subjects is None else subjects
+    sparse_index = (
+        load_bm25_index(client, COLLECTION_NAME, k1=BM25_K1, b=BM25_B)
+        if strategy == "hybrid" else None
+    )
+
+    def ranked_search(text, vector, count, source=None):
+        depth = max(candidate_limit, count) if strategy == "hybrid" else count
+        query_filter = (
+            Filter(must=[FieldCondition(key="source", match=MatchValue(value=source))])
+            if source is not None else None
+        )
+        dense = client.query_points(
+            collection_name=COLLECTION_NAME, query=vector, query_filter=query_filter,
+            limit=depth, with_payload=True,
+        ).points
+        if strategy == "dense":
+            return dense
+        sparse = sparse_index.search(text, limit=depth, source=source)
+        return reciprocal_rank_fusion(dense, sparse, limit=count, k=rrf_k)
 
     if subjects:
         results = []
@@ -54,7 +93,8 @@ def search_chunks(client, question, limit=RETRIEVAL_LIMIT, *, subjects=None):
         per_source = max(PER_SOURCE_LIMIT, limit)
         for subject in subjects:
             source = subject["source"]
-            vector = generate_embedding(subject.get("question") or subject_query(question, subject, subjects))
+            focused_question = subject.get("question") or subject_query(question, subject, subjects)
+            vector = generate_embedding(focused_question)
             source_condition = FieldCondition(key="source", match=MatchValue(value=source))
             introduction = client.query_points(
                 collection_name=COLLECTION_NAME,
@@ -66,13 +106,7 @@ def search_chunks(client, question, limit=RETRIEVAL_LIMIT, *, subjects=None):
                 limit=1,
                 with_payload=True,
             ).points
-            relevant = client.query_points(
-                collection_name=COLLECTION_NAME,
-                query=vector,
-                query_filter=Filter(must=[source_condition]),
-                limit=per_source,
-                with_payload=True,
-            ).points
+            relevant = ranked_search(focused_question, vector, per_source, source)
             # Related facts can continue in the following paragraph.
             following_numbers = sorted({
                 point.payload["paragraph_number"] + 1 for point in relevant
@@ -90,16 +124,12 @@ def search_chunks(client, question, limit=RETRIEVAL_LIMIT, *, subjects=None):
                     limit=len(following_numbers),
                     with_payload=True,
                 ).points
+            ranked_by_id = {point.id: point for point in relevant}
             for point in introduction + relevant + following:
+                point = ranked_by_id.get(point.id, point)
                 if point.id not in seen:
                     results.append(point)
                     seen.add(point.id)
         return results
 
-    results = client.query_points(
-        collection_name=COLLECTION_NAME,
-        query=generate_embedding(question),
-        limit=limit,
-        with_payload=True,
-    )
-    return results.points
+    return ranked_search(question, generate_embedding(question), limit)

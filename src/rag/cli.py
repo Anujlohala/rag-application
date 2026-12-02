@@ -2,14 +2,14 @@
 import argparse
 from pathlib import Path
 from dotenv import load_dotenv
-from rag.config import PROJECT_ROOT
+from rag.config import PROJECT_ROOT, RETRIEVAL_STRATEGY
 from rag.llm.llm_client import decompose_question
 from rag.pipeline import answer_question, index_documents
 from rag.retrieval.retriever import named_subjects, search_chunks
 from rag.vectordb.vector_store import create_client, store_embeddings
 
 
-def query_question():
+def query_question(*, strategy=RETRIEVAL_STRATEGY):
     question = input("Enter your question: ").strip()
     if not question:
         print("Please enter a non-empty question.")
@@ -28,7 +28,7 @@ def query_question():
 
     client = create_client()
     try:
-        results = search_chunks(client, question, subjects=subjects)
+        results = search_chunks(client, question, subjects=subjects, strategy=strategy)
     finally:
         client.close()
 
@@ -52,6 +52,10 @@ def query_question():
 def main():
     parser = argparse.ArgumentParser(description="Index, upload, and query actor biographies.")
     parser.add_argument("command", nargs="?", default="query", choices=("index", "upload", "query"))
+    parser.add_argument(
+        "--strategy", choices=("dense", "hybrid"), default=RETRIEVAL_STRATEGY,
+        help="Query retrieval strategy (default: %(default)s).",
+    )
     args = parser.parse_args()
     load_dotenv(PROJECT_ROOT / ".env")
     if args.command == "index":
@@ -63,4 +67,4 @@ def main():
         finally:
             client.close()
     else:
-        query_question()
+        query_question(strategy=args.strategy)

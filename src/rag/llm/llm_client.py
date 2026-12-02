@@ -27,13 +27,17 @@ def generate_answer_with_metadata(question, results, *, subject=None, citation_s
             source = payload.get("filepath", payload.get("source", "Unknown"))
             paragraph = payload.get("paragraph_number", "Unknown")
             context.append(f"[{number}] Source: {source}, paragraph {paragraph}\n{text}")
-            sources.append({
+            source_metadata = {
                 "label": f"[{number}]",
                 "source": source,
                 "paragraph_number": paragraph,
                 "similarity": getattr(result, "score", None),
                 "embedding_model": payload.get("embedding_model"),
-            })
+            }
+            if getattr(result, "retrieval_scores", None):
+                source_metadata["retrieval_scores"] = dict(result.retrieval_scores)
+                source_metadata["retrieval_ranks"] = dict(result.retrieval_ranks)
+            sources.append(source_metadata)
 
     if not context:
         return {

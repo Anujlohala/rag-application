@@ -5,6 +5,11 @@ embeddings:
 vectordb:
   collection: actor_knowledge
 retrieval:
+  strategy: hybrid             # hybrid (dense + BM25 + RRF) or dense
+  candidate_limit: 20           # Candidates from EACH retriever before fusion
+  rrf_k: 60                    # Score contribution: 1 / (rrf_k + rank)
+  bm25_k1: 1.5                 # Term-frequency saturation
+  bm25_b: 0.75                 # Document-length normalization
   limit: 3
   per_source_limit: 5
 llm:

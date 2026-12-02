@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from rag.llm.llm_client import generate_answer, generate_answer_with_metadata
+from rag.retrieval.results import RetrievalHit
 
 
 class AnswerMetadataTests(unittest.TestCase):
@@ -70,6 +71,17 @@ class AnswerMetadataTests(unittest.TestCase):
 
     def test_existing_text_only_interface_is_preserved(self):
         self.assertEqual(self.call(self.completion(), function=generate_answer), 'Salman is an actor. [1]')
+
+    def test_hybrid_metadata_keeps_fusion_separate_from_cosine_similarity(self):
+        hit = RetrievalHit(
+            1, self.points[0].payload, retrieval_scores={'bm25': 2.1, 'rrf': 1 / 61},
+            retrieval_ranks={'bm25': 1},
+        )
+        source = self.call(self.completion(), points=[hit])['metadata']['sources'][0]
+        self.assertIsNone(source['similarity'])
+        self.assertEqual(source['retrieval_scores']['bm25'], 2.1)
+        self.assertAlmostEqual(source['retrieval_scores']['rrf'], 1 / 61)
+        self.assertEqual(source['retrieval_ranks'], {'bm25': 1})
 
     def test_separate_answers_keep_global_source_labels(self):
         response = self.call(self.completion(), subject='Salman', citation_start=5)
